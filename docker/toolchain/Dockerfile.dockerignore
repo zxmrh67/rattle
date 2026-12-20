@@ -1,0 +1,8 @@
+# BuildKit reads this for docker/toolchain/Dockerfile only. The context is the repository root.
+.git
+**/.git
+rattle/build
+rattle/bazel-*
+rattle/user.bazelrc
+antt/target
+x86-model/.lake

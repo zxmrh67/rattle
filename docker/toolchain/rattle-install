@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+
+# rattle-install [CHECKOUT]: puts this image's compiler where Bazel looks for it, build/rattle in the
+# rattle folder. CHECKOUT is that folder or the repository root, by default the current folder.
+
+set -euo pipefail
+
+dir=${1:-.}
+[ -f "$dir/rattle/MODULE.bazel" ] && dir=$dir/rattle
+[ -f "$dir/MODULE.bazel" ] || { echo "error: $dir is not the rattle folder or the repository root" >&2; exit 1; }
+
+install -D -m 755 /opt/rattle/bin/rattle "$dir/build/rattle"
+echo "Installed $dir/build/rattle, built from revision $(cat /opt/rattle/REVISION)."
+
+# The image may have been built from another commit with the same inputs.
+if inputs=$(inputs-hash "$dir" 2> /dev/null); then
+  if [ "$inputs" = "$(cat /opt/rattle/INPUTS)" ]; then
+    echo "The checkout's HEAD has the same compiler sources."
+  else
+    echo "note: the checkout's HEAD has other compiler sources. The compiler still works, but rebuild it to test them."
+  fi
+fi

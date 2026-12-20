@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+
+# inputs-hash [CHECKOUT [REVISION]]: prints a hash of what the toolchain image is built from, at REVISION
+# (by default HEAD) of the repository that holds CHECKOUT. It leaves out what the bootstrap doesn't read,
+# as the paths of .github/workflows/toolchain-image.yml do. It reads only git's objects, so uncommitted
+# changes don't count. The bootstrap should give the same compiler for the same inputs, whatever compiler
+# seeds it, so an image with this hash stands for any commit with it. The workflow's full runs check that.
+
+set -euo pipefail
+
+cd "${1:-.}"
+cd "$(git rev-parse --show-toplevel)"
+git ls-tree -r "${2:-HEAD}" -- antt x86-model rattle docker/toolchain |
+  grep -vE $'\t''(rattle/(docs|examples|tests)/|.*\.md$)' |
+  sha256sum | cut -c 1-32
