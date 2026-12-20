@@ -1,0 +1,146 @@
+# Builds the compiler of the ARM port (rattle/macos) from nothing on Linux for ARM, as rattle/macos/build.sh
+# does, and publishes it as the release "arm-port": the compiler for Linux on ARM, and the MIR of stage 3.
+# From that MIR a Mac builds its own compiler in minutes, with `rattle/macos/build.sh stage3`.
+#
+# Stage 1 may take longer than a job may run. So each round stops the build before the job's limit and keeps
+# rattle/build in the cache, and the next round goes on from there. The rounds run one after another, and a
+# round that finds this commit's release does nothing.
+#
+# The build runs the port's scripts, so its job may only read the repository. A second job publishes.
+# No theorem covers these executables: a verdict proves a program's MIR, not what the port makes of it.
+
+name: ARM port
+
+on:
+  push:
+    branches: [feature/arm-build]
+    paths: [.github/workflows/arm-port.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: arm-port-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: round ${{ matrix.round }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        round: [1, 2, 3, 4]
+    steps:
+      - name: Look for this commit's release
+        id: done
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view arm-port --repo "$GITHUB_REPOSITORY" --json body --jq .body 2> /dev/null | grep -q "$GITHUB_SHA"; then
+            echo "The release arm-port has this commit's compiler already."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.done.outputs.done != 'true'
+        with:
+          persist-credentials: false
+
+      - name: Install the tools
+        if: steps.done.outputs.done != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends clang gawk python3 zstd
+          if ! command -v rustup > /dev/null && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          clang --version | head -n 1
+          echo "Cores: $(nproc)"
+          free -g
+          df -h /
+
+      - name: Restore what earlier rounds computed
+        if: steps.done.outputs.done != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle/build
+          key: arm-port-${{ github.sha }}-${{ github.run_id }}-${{ matrix.round }}
+          restore-keys: arm-port-${{ github.sha }}-
+
+      - name: Build
+        id: build
+        if: steps.done.outputs.done != 'true'
+        working-directory: rattle
+        run: |
+          status=0
+          # timeout signals the whole process group, so antt's processes stop too.
+          timeout --kill-after=5m 315m bash macos/build.sh || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          du -sh build/* 2> /dev/null || true
+          df -h /
+          case $status in
+            0) ;;
+            124 | 137) echo "::notice::Round ${{ matrix.round }} stopped before the job's limit. The next round goes on from here." ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Keep what this round computed
+        if: steps.build.outputs.status == '124' || steps.build.outputs.status == '137'
+        uses: actions/cache/save@v4
+        with:
+          path: rattle/build
+          key: arm-port-${{ github.sha }}-${{ github.run_id }}-${{ matrix.round }}
+
+      - name: Pack the compiler and the MIR of stage 3
+        if: steps.build.outputs.status == '0'
+        working-directory: rattle/build/native
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp rattle "$RUNNER_TEMP/out/rattle-linux-arm64"
+          tar --zstd -cf "$RUNNER_TEMP/out/stage3.tar.zst" stage3
+          cd "$RUNNER_TEMP/out"
+          sha256sum rattle-linux-arm64 stage3.tar.zst | tee SHA256SUMS
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.status == '0'
+        with:
+          name: arm-port
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        id: download
+        continue-on-error: true
+        with:
+          name: arm-port
+          path: out
+
+      - name: Publish the release
+        if: steps.download.outcome == 'success'
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat SHA256SUMS
+          notes="The ARM port's compiler for Linux on ARM, and the MIR of stage 3, built from nothing for $GITHUB_SHA.
+          On a Mac with Apple silicon, unpack stage3.tar.zst in rattle/ and run rattle/macos/build.sh stage3.
+          No theorem covers these executables: a verdict proves a program's MIR, not what the port makes of it."
+          gh release view arm-port --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create arm-port --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+              --title "ARM port" --notes "$notes"
+          gh release upload arm-port rattle-linux-arm64 stage3.tar.zst SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit arm-port --repo "$GITHUB_REPOSITORY" --notes "$notes"
