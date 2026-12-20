@@ -3,8 +3,8 @@
 # From that MIR a Mac builds its own compiler in minutes, with `rattle/macos/build.sh stage3`.
 #
 # Stage 1 may take longer than a job may run. So each round stops the build before the job's limit and keeps
-# rattle/build in the cache, and the next round goes on from there. The rounds run one after another, and a
-# round that finds this commit's release does nothing.
+# rattle/build in the cache, and the next round goes on from there. The rounds run one after another. A round
+# that finds the compiler already built, by an earlier round of the run or in this commit's release, does nothing.
 #
 # The build runs the port's scripts, so its job may only read the repository. A second job publishes.
 # No theorem covers these executables: a verdict proves a program's MIR, not what the port makes of it.
@@ -30,18 +30,23 @@ jobs:
     timeout-minutes: 350
     permissions:
       contents: read
+      actions: read # the artifacts of this run
     strategy:
       max-parallel: 1
       fail-fast: true
       matrix:
         round: [1, 2, 3, 4]
     steps:
-      - name: Look for this commit's release
+      # The release only comes after the last round, so a round first asks whether an earlier one has built.
+      - name: Look for this commit's compiler
         id: done
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view arm-port --repo "$GITHUB_REPOSITORY" --json body --jq .body 2> /dev/null | grep -q "$GITHUB_SHA"; then
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx arm-port; then
+            echo "An earlier round of this run has built the compiler."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          elif gh release view arm-port --repo "$GITHUB_REPOSITORY" --json body --jq .body 2> /dev/null | grep -q "$GITHUB_SHA"; then
             echo "The release arm-port has this commit's compiler already."
             echo "done=true" >> "$GITHUB_OUTPUT"
           fi
@@ -136,9 +141,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat SHA256SUMS
-          notes="The ARM port's compiler for Linux on ARM, and the MIR of stage 3, built from nothing for $GITHUB_SHA.
-          On a Mac with Apple silicon, unpack stage3.tar.zst in rattle/ and run rattle/macos/build.sh stage3.
-          No theorem covers these executables: a verdict proves a program's MIR, not what the port makes of it."
+          notes="Compiler des ARM-Ports für Linux auf ARM und die MIR von Stufe 3, aus dem Nichts gebaut für $GITHUB_SHA (Lauf $GITHUB_RUN_ID).
+          Auf einem Mac mit Apple Silicon stage3.tar.zst entpacken und den Ordner stage3 an rattle/macos/build.sh übergeben.
+          Kein Theorem deckt diese Programme. Ein Verdict beweist die MIR eines Programms, nicht, was der Port daraus macht."
           gh release view arm-port --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
             gh release create arm-port --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
               --title "ARM port" --notes "$notes"
